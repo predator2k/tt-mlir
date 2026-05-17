@@ -5698,26 +5698,19 @@ public:
       return mlir::failure();
     }
 
-    // B.2 fix (sglang spec v5.3 — revised after V2 still failed with hasOneUse):
-    // Always defer the cache-update fast-path to the generic StableHLO-to-TTIR
-    // scatter pattern (which emits ttnn.scatter, a real working op).
+    // B.2 fix (sglang spec v5.3 — final form after dim-relaxation in generic
+    // scatter pattern): only use the cache fast-path when the cache input is a
+    // function block argument (the in-place HF StaticCache layer-buffer case).
+    // For derived SSA values (e.g. clone result, as in clone+index_copy_),
+    // defer to the generic StableHLO-to-TTIR scatter pattern below — which
+    // now accepts any scatter dim and emits ttir.scatter → ttnn.scatter.
     //
-    // Original logic in this pattern matches scatter ops that look like cache
-    // updates (indices = block-arg cachePositions) and routes them via
-    // ttir.update_cache → auto-canonicalize → ttir.paged_update_cache →
-    // ttnn.paged_update_cache. That final lowering fails on sglang's
-    // autoregressive scatter (both shared-cache and clone-cache versions)
-    // with "failed to legalize operation 'ttir.paged_update_cache'".
-    //
-    // The earlier hasOneUse() guard was insufficient: V2 (clone+index_copy_)
-    // produces a single-user clone, so the guard didn't fire and the failing
-    // pattern still ran. Disabling the entire fast-path makes scatters fall
-    // through to the generic ttnn.scatter path which works.
-    //
-    // The in-place HF StaticCache path (model-buffer + index_copy_) lowers
-    // via a different StableHLO op (dynamic_update_slice) and never matches
-    // this pattern, so disabling here doesn't regress it.
-    return mlir::failure();
+    // Without this guard the fast-path tried to lower derived-SSA cache
+    // updates via ttir.paged_update_cache, whose final ttnn lowering requires
+    // cache.hasOneUse() and fails when attention also reads the same cache.
+    if (!mlir::isa<mlir::BlockArgument>(scatterOp.getInputs()[0])) {
+      return mlir::failure();
+    }
 
     Value cache = scatterOp.getInputs()[0];
     Value updates = scatterOp.getUpdates()[0];
@@ -6178,11 +6171,10 @@ private:
           "TTIR single dimensional scatter requires index_vector_dim to be 1");
     }
 
-    if (!multiDimensionalScatter && scatterDimsToOperandDims[0] != 0) {
-      return rewriter.notifyMatchFailure(
-          op, "TTIR single dimensional scatter currently only supports "
-              "scattering along dimension 0");
-    }
+    // B.2 (sglang spec v5.3): relax single-dim scatter to allow any dim.
+    // ttir.ScatterOp accepts the `dim` attribute and TTIRToTTNN passes it
+    // through to ttnn.ScatterOp; the previous dim==0 restriction was an
+    // artificial limitation in the lowering pattern only.
     return success();
   }
 
