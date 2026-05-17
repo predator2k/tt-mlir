@@ -5698,6 +5698,20 @@ public:
       return mlir::failure();
     }
 
+    // B.2 fix (sglang spec v5.3): if the cache operand has more than one user,
+    // this is autoregressive decode where attention also reads the cache. The
+    // UpdateCache / PagedUpdateCache lowering downstream requires "exactly one
+    // user" — it would fail at TTIRToTTNN conversion. Defer to the generic
+    // StableHLOToTTIRScatterOpConversionPattern which emits ttnn.scatter (a
+    // real, working op).
+    //
+    // Placed BEFORE the S=1 / S>1 split so it covers both UpdateCacheOp
+    // (decode, S=1) and FillCacheOp (prefill, S>1) downstream legalizations,
+    // both of which apply the same "exactly one user" check in TTIRToTTNN.cpp.
+    if (!scatterOp.getInputs()[0].hasOneUse()) {
+      return mlir::failure();
+    }
+
     Value cache = scatterOp.getInputs()[0];
     Value updates = scatterOp.getUpdates()[0];
     int32_t batchSize =
